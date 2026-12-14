@@ -96,22 +96,23 @@ Window {
             Repeater {
                 model: root.page === 0
                     ? (root.shifted ? "ASDFGHJKL".split("") : "asdfghjkl".split(""))
-                    : "!@#$%^&*()".split("")
+                    : "@#$%&-+()".split("")
                 delegate: KeyButton { keyText: modelData }
             }
             // 第二行补一个退格
             KeyButton { keyText: "⌫"; special: "backspace"; span: 1 }
 
             // 第三行: shift z x c v b n m , .
+            // 符号页：shift 槽位换成 = 键（与 Android 正式键盘同思路）
             KeyButton {
-                keyText: root.shifted ? "⇧" : "⇧"
-                special: "shift"
-                highlighted: root.shifted
+                keyText: root.page === 0 ? "⇧" : "="
+                special: root.page === 0 ? "shift" : ""
+                highlighted: root.page === 0 && root.shifted
             }
             Repeater {
                 model: root.page === 0
                     ? (root.shifted ? "ZXCVBNM".split("") : "zxcvbnm".split(""))
-                    : "-_=+[]{}\\".split("").slice(0, 7)
+                    : "\"'!?_/\\".split("")
                 delegate: KeyButton { keyText: modelData }
             }
             KeyButton { keyText: root.page === 0 ? "," : ";"; }
