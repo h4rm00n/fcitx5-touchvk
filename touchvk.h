@@ -25,16 +25,19 @@ public:
 private:
     fcitx::Instance *instance_;
     bool visible_ = false;
+    bool laptopMode_ = false;  // folio 键盘吸附中（keyboard_attached=1）
     pid_t panelPid_ = 0;
-    int64_t lastHideMs_ = 0;
     int sockFd_ = -1;
     int clientFd_ = -1;
     std::unique_ptr<fcitx::EventSource> sockEvent_;
     std::unique_ptr<fcitx::EventSource> clientEvent_;
+    std::unique_ptr<fcitx::EventSourceTime> hideTimer_;  // FocusOut 去抖，见 requestHide
     std::vector<std::unique_ptr<fcitx::HandlerTableEntry<fcitx::EventHandler>>> handlers_;
     void setupSocket();
     void acceptClient();
     void readClient();
+    void requestHide();
+    void pollMode();
 };
 
 class TouchVKFactory : public fcitx::AddonFactory {

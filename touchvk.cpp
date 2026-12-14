@@ -14,6 +14,8 @@
 #include <sys/stat.h>
 #include <ctime>
 #include <cstring>
+#include <cstdlib>
+#include <fstream>
 #include <QtGlobal>
 #include <sstream>
 
@@ -21,31 +23,44 @@ FCITX_DEFINE_LOG_CATEGORY(touchvk_log, "touchvk");
 #define TVK_INFO() FCITX_LOGC(touchvk_log, Info)
 #define TVK_DEBUG() FCITX_LOGC(touchvk_log, Debug)
 
-static int64_t nowMs() {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return ts.tv_sec * 1000LL + ts.tv_nsec / 1000000;
-}
-
 static const char *SOCK_PATH = "/tmp/touchvk.sock";
+// 形态判定：sheng-tablet-mode 守护进程的最终输出（tablet = 未吸附 OR 折叠霍尔=1），
+// "1"=tablet。守护进程挂掉时降级读吸附位（0444 可读，但读不到折叠位）
+static const char *TABLET_STATE = "/run/sheng-tablet-mode";
+static const char *KBD_ATTACHED =
+    "/sys/devices/platform/soc@0/8c0000.geniqup/884000.i2c/i2c-2/2-004c/"
+    "misc/nanosic_hinge/keyboard_attached";
 
 TouchVK::TouchVK(fcitx::Instance *instance) : instance_(instance) {
     setupSocket();
+    pollMode();
 
     handlers_.emplace_back(instance_->watchEvent(
         fcitx::EventType::InputContextFocusIn,
         fcitx::EventWatcherPhase::PostInputMethod,
-        [this](fcitx::Event &) {
+        [this](fcitx::Event &event) {
+            auto *ic = static_cast<fcitx::InputContextEvent &>(event).inputContext();
+            // 形态按需轮询：决策只在 FocusIn 这一刻需要新鲜值（fcitx5 5.1.25 的
+            // TimeEvent 周期重排是坏的，不能靠常驻定时器，见 AGENTS.md 硬约束 12）
+            pollMode();
+            if (hideTimer_) {
+                // 窗口间切换输入焦点：撤销延迟收起，键盘/面板进程无缝延续
+                hideTimer_.reset();
+                pushCandidates(ic);
+                return;
+            }
+            // laptop 模式（folio 吸附）：有物理键盘，不自动弹，Ctrl+Alt+V 手动召唤
+            if (laptopMode_) return;
             // 面板不抢焦点(KeyboardInteractivityNone)，FocusIn 是真实聚焦 → 弹
             if (!visible_) showVirtualKeyboard();
         }));
 
-    // 失焦 → 收（面板不抢焦点后不会再闪跳）
+    // 失焦 → 延迟收（去抖：窗口切换的 FocusOut 与下一个 FocusIn 几乎同时到）
     handlers_.emplace_back(instance_->watchEvent(
         fcitx::EventType::InputContextFocusOut,
         fcitx::EventWatcherPhase::PostInputMethod,
         [this](fcitx::Event &) {
-            if (visible_) hideVirtualKeyboard();
+            if (visible_ && !hideTimer_) requestHide();
         }));
 
     // 任何来源的 InputPanel 变化（面板按键/classicui 点击/硬件键）→ 推送候选
@@ -73,6 +88,12 @@ TouchVK::TouchVK(fcitx::Instance *instance) : instance_(instance) {
         fcitx::EventWatcherPhase::PreInputMethod,
         [this](fcitx::Event &event) {
             auto &ke = static_cast<fcitx::KeyEvent &>(event);
+            // Ctrl+Alt+V 手动召唤/收起（laptop 模式下的唯一键盘入口）
+            if (!ke.isRelease() && ke.rawKey() == fcitx::Key("Ctrl+Alt+V")) {
+                if (visible_) hideVirtualKeyboard();
+                else showVirtualKeyboard();
+                return;
+            }
             if (visible_ && !ke.isRelease() && !ke.rawKey().isVirtual())
                 hideVirtualKeyboard();
         }));
@@ -112,8 +133,14 @@ void TouchVK::setupSocket() {
 void TouchVK::acceptClient() {
     int fd = accept(sockFd_, nullptr, nullptr);
     if (fd < 0) return;
-    if (clientFd_ >= 0) close(clientFd_);
+    if (!visible_) {
+        // 收起/失焦后迟到的连接：直接关掉，面板收到 EOF 自行退出
+        close(fd);
+        return;
+    }
+    if (clientFd_ >= 0) close(clientFd_);  // 挤掉旧客户端（EOF 后旧面板自退）
     clientFd_ = fd;
+    panelPid_ = 0;  // 等新面板上报 pid
     clientEvent_ = instance_->eventLoop().addIOEvent(clientFd_,
         fcitx::IOEventFlags(fcitx::IOEventFlag::In),
         [this](fcitx::EventSourceIO *, int, fcitx::IOEventFlags) {
@@ -131,16 +158,23 @@ void TouchVK::readClient() {
     int n = read(clientFd_, buf, sizeof(buf) - 1);
     if (n <= 0) {
         TVK_INFO() << "panel disconnected";
-        // 面板进程退出（含收起按钮）→ 完整清理，让下次 FocusIn 能重新弹
+        hideTimer_.reset();
         close(clientFd_); clientFd_ = -1; clientEvent_.reset();
+        // 面板异常退出（非收起流程）→ 兜底杀残留 + 清状态，让下次 FocusIn 能重新弹
         visible_ = false;
+        if (panelPid_ > 0 && ::kill(panelPid_, 0) == 0) ::kill(panelPid_, SIGTERM);
         panelPid_ = 0;
         return;
     }
     buf[n] = 0;
     char *line = strtok(buf, "\n");
     while (line) {
-        handleKeyFromPanel(line);
+        if (strncmp(line, "pid:", 4) == 0) {
+            panelPid_ = atoi(line + 4);
+            TVK_INFO() << "panel pid=" << panelPid_;
+        } else {
+            handleKeyFromPanel(line);
+        }
         line = strtok(nullptr, "\n");
     }
 }
@@ -222,7 +256,13 @@ void TouchVK::pushCandidates(fcitx::InputContext *ic) {
 }
 
 void TouchVK::showVirtualKeyboard() {
-    if (visible_) return;
+    // 面板进程还活着（visible_ 被断开回调误清零等）→ 直接收编，杜绝双键盘
+    if (panelPid_ > 0 && ::kill(panelPid_, 0) == 0) {
+        visible_ = true;
+        TVK_INFO() << "VK adopt living panel pid=" << panelPid_;
+        return;
+    }
+    panelPid_ = 0;
     visible_ = true;
     pid_t child = fork();
     if (child == 0) {
@@ -233,23 +273,49 @@ void TouchVK::showVirtualKeyboard() {
             execl("/usr/lib/fcitx5/touchvk-panel", "touchvk-panel", nullptr);
             _exit(1);
         }
-        if (gc > 0) {
-            FILE *f = fopen("/tmp/touchvk-panel.pid", "w");
-            if (f) { fprintf(f, "%d", gc); fclose(f); }
-        }
         _exit(0);
     }
     if (child > 0) waitpid(child, nullptr, 0);
-    usleep(100000);
-    FILE *f = fopen("/tmp/touchvk-panel.pid", "r");
-    if (f) { fscanf(f, "%d", &panelPid_); fclose(f); }
-    TVK_INFO() << "VK shown pid=" << panelPid_;
+    // pid 由面板连上 socket 后自报（pid: 行），不再走 pid 文件 + sleep 等待
+    TVK_INFO() << "VK spawning panel";
+}
+
+void TouchVK::pollMode() {
+    bool laptop;
+    std::ifstream f(TABLET_STATE);
+    if (f) {
+        int tablet = 0;
+        f >> tablet;
+        laptop = !tablet;
+    } else {
+        // 降级：只有吸附位，反折形态会误判 laptop（Ctrl+Alt+V 可召唤）
+        bool attached = false;
+        std::ifstream g(KBD_ATTACHED);
+        if (g) g >> attached;
+        laptop = attached;
+    }
+    if (laptop != laptopMode_) {
+        laptopMode_ = laptop;
+        TVK_INFO() << (laptopMode_ ? "laptop mode (folio)" : "tablet mode");
+    }
+}
+
+void TouchVK::requestHide() {
+    // 去抖 200ms：期间来了 FocusIn 就由其撤销，避免窗口切换时杀面板再冷启动（闪烁源）
+    hideTimer_ = instance_->eventLoop().addTimeEvent(
+        CLOCK_MONOTONIC, 200000, 0,
+        [this](fcitx::EventSourceTime *, uint64_t) {
+            hideTimer_.reset();
+            hideVirtualKeyboard();
+            return false;
+        });
+    TVK_INFO() << "VK hide scheduled (debounce 200ms)";
 }
 
 void TouchVK::hideVirtualKeyboard() {
+    hideTimer_.reset();
     if (!visible_) return;
     visible_ = false;
-    lastHideMs_ = nowMs();
     if (panelPid_ > 0) { ::kill(panelPid_, SIGTERM); panelPid_ = 0; }
     if (clientFd_ >= 0) { close(clientFd_); clientFd_ = -1; clientEvent_.reset(); }
     TVK_INFO() << "VK hidden";

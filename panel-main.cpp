@@ -75,6 +75,10 @@ private:
         notifier_ = new QSocketNotifier(sockFd_, QSocketNotifier::Read, this);
         connect(notifier_, &QSocketNotifier::activated, this,
                 [this]() { readSocket(); });
+        // 自报 pid：addon 以实际连接者管理生命周期（SIGTERM 收起/防双开）
+        QByteArray hello = ("pid:" + QString::number(QCoreApplication::applicationPid())
+                            + "\n").toUtf8();
+        ::write(sockFd_, hello.constData(), hello.size());
     }
 
     void readSocket() {
@@ -82,9 +86,9 @@ private:
         char buf[4096];
         int n = ::read(sockFd_, buf, sizeof(buf) - 1);
         if (n <= 0) {
-            // addon 断开（面板被收起流程终止）
-            delete notifier_; notifier_ = nullptr;
-            ::close(sockFd_); sockFd_ = -1;
+            // addon 侧断开（被新面板挤掉/收起流程/fcitx5 退出）
+            // → 直接退出进程；重连会跟新面板打架（双键盘根源之一）
+            QCoreApplication::quit();
             return;
         }
         buf[n] = 0;
