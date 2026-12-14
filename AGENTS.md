@@ -103,9 +103,14 @@ printf 'n\ncand:0\n' | socat - UNIX-CONNECT:/tmp/touchvk.sock
 
 ## 已知限制 / 下一步
 
-- 候选栏无翻页（用 classicui 悬浮窗翻）；候选宽度不均分
-- 无长按/滑行输入；无 Breeze 主题跟随；无旋转适配（固定 320px）
-- classicui 悬浮窗与面板候选栏**双显示面是有意设计**，勿删
+- 候选宽度不均分；翻页无长按连翻（点按式）
+- 无长按/滑行输入；无旋转适配（固定 320px）
+- classicui 悬浮窗与面板候选栏**双显示面是有意设计**，勿删（两者共享同一 candidate list
+  分页状态：面板 ◀▶ 发 `cand:prev/next`，addon 调 `toPageable()->prev()/next()` 后必须手动
+  `ic->updateUserInterface(InputPanel)` 触发重推；推送含 `candoffset:`/`candpage:cur,total` 行，
+  页大小自动跟随引擎 PageSize。注意 `cand:prev/next` 解析必须挡在 `std::stoi` 之前）
+- 面板主题跟随：fcitx5 环境无 QT_QPA_PLATFORMTHEME，面板 main 里自行 qputenv "kde"，
+  QPalette 经 FcitxBridge 暴露给 QML（fcitx5 环境缺这个变量，别删）
 - 免 sudo install：fcitx5 支持用户级 addon 目录（XDG 路径），未验证，待试
 - **窗口切换键盘会闪**（已知，用户判定可接受）：FocusOut 去抖 200ms 只覆盖快速切换，
   切窗手势/动画超过 200ms 仍会收起→面板冷启动重弹。根治 = 常驻面板 + IPC hide/show

@@ -16,6 +16,7 @@
 #include <cstring>
 #include <cstdlib>
 #include <fstream>
+#include <algorithm>
 #include <QtGlobal>
 #include <sstream>
 
@@ -190,11 +191,27 @@ void TouchVK::handleKeyFromPanel(const std::string &key) {
     else if (key == "tab") k = fcitx::Key(FcitxKey_Tab);
     else if (key == "shift") k = fcitx::Key(FcitxKey_Shift_L);
     else if (key.rfind("cand:", 0) == 0) {
-        int idx = std::stoi(key.substr(5));
         auto cands = ic->inputPanel().candidateList();
-        if (cands && idx < cands->size()) {
-            TVK_INFO() << "select candidate " << idx;
-            cands->candidate(idx).select(ic);
+        if (key == "cand:prev" || key == "cand:next") {
+            // 翻页 = 驱动 fcitx5 自身分页状态（页大小跟随引擎配置），
+            // 与 classicui 悬浮窗共享同一列表，两边永远同步
+            if (cands) {
+                auto *pageable = cands->toPageable();
+                if (pageable) {
+                    if (key == "cand:prev") pageable->prev();
+                    else pageable->next();
+                    // 分页本身不触发 UI 更新，由 UI 负责刷新（classicui 同款）
+                    ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
+                }
+            }
+            return;
+        }
+        if (cands) {
+            int idx = std::stoi(key.substr(5));
+            if (idx >= 0 && idx < cands->size()) {
+                TVK_INFO() << "select candidate " << idx;
+                cands->candidate(idx).select(ic);
+            }
         }
         return;
     }
@@ -243,9 +260,22 @@ void TouchVK::pushCandidates(fcitx::InputContext *ic) {
     out << "im:" << instance_->currentInputMethod() << "\n";
     out << "preedit:" << panel.preedit().toString() << "\n";
     if (cands) {
-        int n = cands->size();
-        if (n > 10) n = 10;
-        for (int i = 0; i < n; i++) {
+        // 跟随 fcitx5 自身分页：推当前页切片 + 页信息（页大小 = 引擎 PageSize 配置）。
+        // 注意 CommonCandidateList 语义：size() = 当前页条数；candidate(i) = 页内索引
+        // （内部自动加 currentPage_*pageSize），所以推本页直接用 candidate(i)。
+        auto *common = dynamic_cast<fcitx::CommonCandidateList *>(cands.get());
+        int offset = 0, count;
+        if (common && common->pageSize() > 0) {
+            int cur = common->currentPage();
+            if (cur < 0) cur = 0;
+            offset = cur * common->pageSize();
+            count = common->size();
+            out << "candoffset:" << offset << "\n";
+            out << "candpage:" << cur << "," << common->totalPages() << "\n";
+        } else {
+            count = std::min(cands->size(), 10);  // 非标准列表：旧行为
+        }
+        for (int i = 0; i < count; i++) {
             out << "candtext:" << cands->candidate(i).text().toString() << "\n";
         }
     }

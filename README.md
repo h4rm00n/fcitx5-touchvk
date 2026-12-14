@@ -70,11 +70,14 @@ sudo cmake --install build
 
 ## 已知限制（MVP）
 
-- 候选栏候选词宽度不均分、无翻页按钮（用 classicui 悬浮窗翻页）
+- 候选栏候选词宽度不均分；翻页按钮无长按连翻
 - 长按/滑动输入未实现
 - 旋转屏适配未做（尺寸固定 320px）
 - 布局只有 en US + 拼音
-- QML 无 Breeze 主题跟随（纯色方案）
+
+主题：面板跟随系统 Breeze 配色（含深色模式与强调色，通过 QT_QPA_PLATFORMTHEME=kde +
+QPalette 暴露给 QML）。候选翻页直接驱动 fcitx5 自身分页（面板 ◀▶ 与 classicui 悬浮窗
+共享同一列表状态），页大小自动跟随引擎 PageSize 配置。
 
 ## 路线参考
 

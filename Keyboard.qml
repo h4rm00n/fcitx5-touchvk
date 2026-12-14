@@ -8,13 +8,14 @@ Window {
     height: 320
     visible: false
     flags: Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus
-    color: "#f0f0f0"
+    color: vkBackend.kbBg
 
     property var candidates: vkBackend.candidates
     property string preedit: vkBackend.preedit
     property bool chinese: vkBackend.chineseMode
     property bool shifted: false
     property int page: 0  // 0=主键盘 1=数字符号
+    // 分页状态由 addon 推送（跟随引擎 PageSize，面板 ◀▶ 驱动 fcitx5 同一分页状态）
 
     ColumnLayout {
         anchors.fill: parent
@@ -24,8 +25,8 @@ Window {
         Rectangle {
             Layout.fillWidth: true
             height: 44
-            color: "#ffffff"
-            border.color: "#e0e0e0"
+            color: vkBackend.barColor
+            border.color: vkBackend.keyBorderColor
             border.width: 1
 
             RowLayout {
@@ -37,25 +38,48 @@ Window {
                 Label {
                     text: root.preedit
                     font.pixelSize: 16
-                    color: "#1a73e8"
+                    color: vkBackend.accentColor
                     visible: root.preedit.length > 0
                     Layout.rightMargin: 8
                 }
 
-                // 候选词
+                // 翻页 ◀（fcitx5 分页有多页才出现）
+                Rectangle {
+                    visible: vkBackend.pageTotal > 1
+                    enabled: vkBackend.pageCur > 0
+                    Layout.preferredWidth: 40
+                    Layout.fillHeight: true
+                    radius: 6
+                    color: pagePrevArea.pressed ? vkBackend.keyPressedColor : "transparent"
+                    Label {
+                        anchors.centerIn: parent
+                        text: "◀"
+                        font.pixelSize: 16
+                        color: parent.enabled ? vkBackend.textColor : vkBackend.placeholderColor
+                    }
+                    MouseArea {
+                        id: pagePrevArea
+                        anchors.fill: parent
+                        onClicked: vkBackend.sendKey("cand:prev")
+                    }
+                }
+
+                // 候选词（当前页切片，由 addon 按引擎 PageSize 推送；
+                // 选中发页内索引，addon 侧 candidate() 本身按页内索引寻址）
                 Repeater {
                     model: root.candidates
                     delegate: Rectangle {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         radius: 6
-                        color: index === 0 ? "#1a73e8" : (candArea.pressed ? "#e3f2fd" : "transparent")
+                        color: vkBackend.candOffset === 0 && index === 0 ? vkBackend.accentColor
+                             : (candArea.pressed ? vkBackend.keyPressedColor : "transparent")
 
                         Label {
                             anchors.centerIn: parent
                             text: modelData
                             font.pixelSize: 16
-                            color: index === 0 ? "#ffffff" : "#333333"
+                            color: vkBackend.candOffset === 0 && index === 0 ? vkBackend.accentTextColor : vkBackend.textColor
                         }
                         MouseArea {
                             id: candArea
@@ -65,11 +89,42 @@ Window {
                     }
                 }
 
+                // 页码指示
+                Label {
+                    visible: vkBackend.pageTotal > 1
+                    text: (vkBackend.pageCur + 1) + "/" + vkBackend.pageTotal
+                    font.pixelSize: 12
+                    color: vkBackend.placeholderColor
+                    Layout.leftMargin: 2
+                    Layout.rightMargin: 2
+                }
+
+                // 翻页 ▶
+                Rectangle {
+                    visible: vkBackend.pageTotal > 1
+                    enabled: vkBackend.pageCur < vkBackend.pageTotal - 1
+                    Layout.preferredWidth: 40
+                    Layout.fillHeight: true
+                    radius: 6
+                    color: pageNextArea.pressed ? vkBackend.keyPressedColor : "transparent"
+                    Label {
+                        anchors.centerIn: parent
+                        text: "▶"
+                        font.pixelSize: 16
+                        color: parent.enabled ? vkBackend.textColor : vkBackend.placeholderColor
+                    }
+                    MouseArea {
+                        id: pageNextArea
+                        anchors.fill: parent
+                        onClicked: vkBackend.sendKey("cand:next")
+                    }
+                }
+
                 // 无候选时占位
                 Label {
                     visible: root.candidates.length === 0 && root.preedit.length === 0
                     text: root.chinese ? "拼音" : "English"
-                    color: "#999"
+                    color: vkBackend.placeholderColor
                     font.pixelSize: 14
                 }
             }
@@ -147,8 +202,9 @@ Window {
         Layout.fillWidth: true
         Layout.fillHeight: true
         radius: 6
-        color: highlighted ? "#1a73e8" : (keyArea.pressed ? "#d0d0d0" : "#ffffff")
-        border.color: "#cccccc"
+        color: highlighted ? vkBackend.accentColor
+             : (keyArea.pressed ? vkBackend.keyPressedColor : vkBackend.keyColor)
+        border.color: vkBackend.keyBorderColor
         border.width: 1
 
         Label {
@@ -156,7 +212,7 @@ Window {
             text: parent.keyText
             font.pixelSize: parent.special ? 14 : 18
             font.bold: parent.special === "shift" || parent.special === "enter"
-            color: parent.highlighted ? "#ffffff" : "#333333"
+            color: parent.highlighted ? vkBackend.accentTextColor : vkBackend.textColor
         }
 
         MouseArea {
